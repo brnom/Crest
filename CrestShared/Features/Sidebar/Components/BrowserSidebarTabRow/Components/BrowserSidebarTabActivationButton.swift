@@ -21,6 +21,7 @@ struct BrowserSidebarTabActivationButton: View {
     let restoreSavedLocation: (() -> Void)?
     let iconCustomization: BrowserIconCustomizationPresentation
     let select: () -> Void
+    let beginRenaming: () -> Void
 
     /// Whether the row has shown its icon picker, whose anchor then stays
     /// for as long as the row does, so the picker closes as it opened. A row
@@ -39,12 +40,10 @@ struct BrowserSidebarTabActivationButton: View {
         .frame(maxWidth: .infinity, maxHeight: maxHeight)
         .contentShape(.rect)
         #if os(macOS)
-            .modifier(
-                BrowserSavedTabDoubleClickRestore(
-                    isEnabled: tab.placement == .saved && restoreSavedLocation != nil,
-                    restore: restoreSavedLocation
-                )
-            )
+            // On the button rather than on the label inside it, where a
+            // double-click recogniser makes every single click wait to learn
+            // whether a second one follows.
+            .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { doubleClick(at: $0.location) })
         #endif
         .overlay(alignment: .leading) {
             if keepsIconPicker || iconCustomization.isPresented.wrappedValue {
@@ -66,6 +65,27 @@ struct BrowserSidebarTabActivationButton: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(BrowserTabAccessibilityID.row(tab.id))
     }
+
+    #if os(macOS)
+        /// Renames the tab, or returns a saved tab to its saved address where
+        /// the click lands on its icon.
+        private func doubleClick(at location: CGPoint) {
+            guard !sidebarInteraction.sidebarReorderState.suppressesActivation else { return }
+            if tab.placement == .saved, let restoreSavedLocation, location.x <= iconTrailingEdge {
+                restoreSavedLocation()
+            } else {
+                beginRenaming()
+            }
+        }
+
+        /// Where the icon ends and the title's side of the row begins.
+        private var iconTrailingEdge: CGFloat {
+            leadingInset
+                + BrowserSidebarTabLabelContent.iconWidth(
+                    showsSavedLocation: tab.isAwayFromSavedAddress,
+                    textScale: BrowserDeviceAppearanceStore.shared.tabScale)
+        }
+    #endif
 
     private var iconPickerArrowEdge: Edge? {
         #if os(macOS)
@@ -98,23 +118,3 @@ struct BrowserSidebarTabActivationButton: View {
         metrics.fillsRowHeight ? .infinity : nil
     }
 }
-
-#if os(macOS)
-    private struct BrowserSavedTabDoubleClickRestore: ViewModifier {
-        let isEnabled: Bool
-        let restore: (() -> Void)?
-
-        @ViewBuilder
-        func body(content: Content) -> some View {
-            if isEnabled, let restore {
-                content.simultaneousGesture(
-                    TapGesture(count: 2).onEnded {
-                        restore()
-                    }
-                )
-            } else {
-                content
-            }
-        }
-    }
-#endif

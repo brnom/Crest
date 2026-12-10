@@ -28,6 +28,14 @@ struct BrowserSidebarTabActivationButton: View {
     /// that never shows the picker never makes it.
     @State private var keepsIconPicker = false
 
+    #if os(macOS)
+        @Environment(\.layoutDirection) private var layoutDirection
+
+        /// How wide the row is in a right-to-left layout, where its icon sits
+        /// at the far end of a click's coordinates, or zero in any other.
+        @State private var mirroredWidth: CGFloat = 0
+    #endif
+
     var body: some View {
         Button(action: select) {
             BrowserSidebarTabLabel(
@@ -44,6 +52,11 @@ struct BrowserSidebarTabActivationButton: View {
             // double-click recogniser makes every single click wait to learn
             // whether a second one follows.
             .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { doubleClick(at: $0.location) })
+            .onGeometryChange(for: CGFloat.self) { [layoutDirection] proxy in
+                layoutDirection == .rightToLeft ? proxy.size.width : 0
+            } action: {
+                mirroredWidth = $0
+            }
         #endif
         .overlay(alignment: .leading) {
             if keepsIconPicker || iconCustomization.isPresented.wrappedValue {
@@ -71,11 +84,19 @@ struct BrowserSidebarTabActivationButton: View {
         /// the click lands on its icon.
         private func doubleClick(at location: CGPoint) {
             guard !sidebarInteraction.sidebarReorderState.suppressesActivation else { return }
-            if tab.placement == .saved, let restoreSavedLocation, location.x <= iconTrailingEdge {
+            if tab.placement == .saved, let restoreSavedLocation,
+                distanceFromLeadingEdge(to: location) <= iconTrailingEdge
+            {
                 restoreSavedLocation()
             } else {
                 beginRenaming()
             }
+        }
+
+        /// How far into the row `location` lies from the edge its icon is at.
+        /// A click's coordinates stay physical in a right-to-left layout.
+        private func distanceFromLeadingEdge(to location: CGPoint) -> CGFloat {
+            layoutDirection == .rightToLeft ? mirroredWidth - location.x : location.x
         }
 
         /// Where the icon ends and the title's side of the row begins.

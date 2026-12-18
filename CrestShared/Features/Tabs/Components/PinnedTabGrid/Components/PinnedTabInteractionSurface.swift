@@ -7,11 +7,9 @@ struct PinnedTabInteractionSurface: ViewModifier {
     /// The colors the pin's favicon is seen in, once read from its image.
     let palette: BrowserFaviconPalette?
     let siteTheme: BrowserTabIconAccent?
+    /// Whether the tile draws the selection itself.
     let isSelected: Bool
     let isHovering: Bool
-    /// Whether the surface draws its selected look itself, rather than lying
-    /// on the one that carries the pin.
-    var drawsSelection = true
     var isMultiSelected = false
     var branding: SpaceBranding? = nil
     /// The tab's page, whose statuses dress the tile while they last.
@@ -19,7 +17,12 @@ struct PinnedTabInteractionSurface: ViewModifier {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.sidebarSpacePresentation) private var presentation
-    @Environment(\.browserSidebarSelectionStage) private var selectionStage
+    @Environment(\.browserPinnedTileZoom) private var zoom
+
+    #if os(macOS)
+        @Environment(\.browserSidebarSelectionStage) private var stage
+        @Environment(BrowserSidebarInteractionState.self) private var interaction: BrowserSidebarInteractionState?
+    #endif
 
     // MARK: - Body
 
@@ -33,23 +36,31 @@ struct PinnedTabInteractionSurface: ViewModifier {
                         barOpacity: CrestOpacity.prominentStatusSurface)
                 )
             }
+            #if os(macOS)
+                .onChange(of: resolvedAccent, initial: true) { _, accent in
+                    stage?.recordAccent(accent, of: tabID)
+                }
+            #else
+                .background { BrowserSidebarTileUnderlay(tabID: tabID, accent: resolvedAccent) }
+            #endif
             .modifier(
                 BrowserTabAppearanceSurface(
-                    appearance: appearance,
-                    accent: resolvedAccent,
+                    appearance: appearance, accent: resolvedAccent,
                     isPinned: true, isSelected: isSelected, isHovering: isHovering,
-                    drawsSelection: drawsSelection, selectionEmphasis: isMultiSelected)
+                    selectionEmphasis: isMultiSelected, zoom: zoom, sidebarPin: sidebarPin)
             )
-            .animation(
-                CrestMotion.palette.unlessReducingMotion(reduceMotion),
-                value: resolvedAccent
-            )
-            .onChange(of: colors, initial: true) { _, colors in
-                selectionStage?.recordTile(colors, of: tabID)
-            }
+            .animation(CrestMotion.palette.unlessReducingMotion(reduceMotion), value: resolvedAccent)
     }
 
     // MARK: - Actions - Accent
+
+    /// A lifted tile takes its background with it.
+    private var sidebarPin: UUID? {
+        #if os(macOS)
+            if stage != nil, interaction?.sidebarReorderState.isDragging != true { return tabID }
+        #endif
+        return nil
+    }
 
     private var accent: BrowserTabIconAccent? {
         siteTheme?.preferring(extracted: palette?.primary.iconAccent) ?? palette?.primary.iconAccent
@@ -57,11 +68,6 @@ struct PinnedTabInteractionSurface: ViewModifier {
 
     private var resolvedAccent: Color {
         appearance.usesWebsitePinColor ? (accent?.color ?? selectionAccent) : selectionAccent
-    }
-
-    /// What a selection that moves to the pin draws it with.
-    private var colors: BrowserSidebarSelectionStage.TileColors {
-        BrowserSidebarSelectionStage.TileColors(accent: resolvedAccent, siteTheme: siteTheme, palette: palette)
     }
 
     private var selectionAccent: Color {

@@ -146,6 +146,18 @@ struct BrowserFolderGroup: View {
         let clips = !listClipsFolders || depth > 0
         VStack(spacing: 0) {
             BrowserFolderGroupSurface(configuration: configuration, interaction: interaction)
+                // Only the title of a closed folder, out to the edges of its
+                // surface, takes a drop inside it: the tabs it keeps below
+                // make room for one between them.
+                .padding(.top, BrowserSidebarMetrics.containerPadding)
+                .padding(.bottom, BrowserSidebarMetrics.containerBottomPadding)
+                .browserSidebarReorderZone(
+                    .folder(folder.id),
+                    state: sidebarInteraction.sidebarReorderState,
+                    isActive: !showsAllContents
+                )
+                .padding(.top, -BrowserSidebarMetrics.containerPadding)
+                .padding(.bottom, -BrowserSidebarMetrics.containerBottomPadding)
             if showsAllContents ? !isHoldingContents : !keptTabIDs.isEmpty {
                 // One list for both: closing keeps the rows of the tabs it
                 // keeps, which move up as the rest go, rather than drawing
@@ -172,11 +184,6 @@ struct BrowserFolderGroup: View {
         .browserSidebarReorderZone(
             .section(.tabs(placement: folder.location, folderID: folder.id)),
             state: sidebarInteraction.sidebarReorderState
-        )
-        .browserSidebarReorderZone(
-            .folder(folder.id),
-            state: sidebarInteraction.sidebarReorderState,
-            isActive: !showsAllContents
         )
         .modifier(
             BrowserFolderReorderReservation(configuration: configuration)
@@ -322,7 +329,7 @@ struct BrowserFolderGroup: View {
         if folder.location.isDurable {
             context.unload(configuration.loadedFolderTabIDs)
         } else if let request = BrowserSidebarSelection.capture(
-            configuration.folderTabIDs.map { .tab($0) }, in: context.browser)
+            configuration.folderTabIDs.map { .tab($0) }, in: context.space, of: context.browser)
         {
             _ = BrowserTabBatchActions(browser: context.browser, spaceAccess: context.spaceAccess)
                 .perform(context.browser.closing(request), for: request)

@@ -10,14 +10,6 @@ import SwiftUI
 final class BrowserSidebarSelectionStage {
     // MARK: - Types
 
-    /// What a pinned tile draws its icon and its selection with, which it
-    /// works out from its favicon and its page.
-    struct TileColors: Equatable {
-        let accent: Color
-        let siteTheme: BrowserTabIconAccent?
-        let palette: BrowserFaviconPalette?
-    }
-
     @MainActor
     @Observable
     fileprivate final class Row: BrowserStoreFirstObservable {
@@ -26,8 +18,10 @@ final class BrowserSidebarSelectionStage {
             set { publish(newValue, into: \.lookStorage, as: \.look) }
         }
         @ObservationIgnored private(set) var lookStorage = BrowserSidebarRowLook.resting
-        /// What the tab's pinned tile last drew with.
-        @ObservationIgnored var tileColors: TileColors?
+        #if os(macOS)
+            /// The accent last read by the pin, including a late favicon.
+            @ObservationIgnored var tileAccent: Color?
+        #endif
     }
 
     /// Whether the list leads the pinned tiles.
@@ -58,6 +52,10 @@ final class BrowserSidebarSelectionStage {
     /// Told that a row inside a folder or a split, or a pinned tile, was laid
     /// out elsewhere, or went away.
     var rowDidMove: ((BrowserSidebarReorderItemID) -> Void)?
+    #if os(macOS)
+        /// A site can supply a new color as the selection lands on its pin.
+        var tileAccentDidChange: ((UUID) -> Void)?
+    #endif
     /// The editor belongs to the real row, even while the selection carries
     /// a picture of it at the edge.
     var willEditRow: ((UUID) -> Void)?
@@ -90,10 +88,11 @@ final class BrowserSidebarSelectionStage {
         return shownElsewhere.contains(tabID) ? .selected : look
     }
 
-    /// What the pinned tile of `tabID` last drew with, unobserved.
-    func tileColors(of tabID: UUID) -> TileColors? {
-        rows[tabID]?.tileColors
-    }
+    #if os(macOS)
+        func tileAccent(of tabID: UUID) -> Color? {
+            rows[tabID]?.tileAccent
+        }
+    #endif
 
     private func row(of tabID: UUID) -> Row {
         if let row = rows[tabID] { return row }
@@ -117,10 +116,14 @@ final class BrowserSidebarSelectionStage {
         tiles.shownElsewhere = shownElsewhere
     }
 
-    /// The pinned tile of `tabID` draws with `colors`.
-    func recordTile(_ colors: TileColors, of tabID: UUID) {
-        row(of: tabID).tileColors = colors
-    }
+    #if os(macOS)
+        func recordAccent(_ accent: Color, of tabID: UUID) {
+            let row = row(of: tabID)
+            guard row.tileAccent != accent else { return }
+            row.tileAccent = accent
+            tileAccentDidChange?(tabID)
+        }
+    #endif
 
     /// The row of `tabID` shows its rename field.
     func beginRenaming(_ tabID: UUID) {

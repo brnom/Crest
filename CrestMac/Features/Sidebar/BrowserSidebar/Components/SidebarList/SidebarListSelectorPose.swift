@@ -90,9 +90,6 @@ struct SidebarListSelectorMotion {
     private var cornerRadius: BrowserShellStageSpring
     private var lead: BrowserShellStageSpring
     private var collapse: BrowserShellStageSpring
-    /// How far the row the selection carried last has given way to the one
-    /// it carries now.
-    private var exchange = BrowserShellStageSpring(1, settlesWithin: 0.005)
     /// How much of the selection each of the surfaces it goes between is. On
     /// one spring together, they come to one whole at every moment.
     private var shares: [BrowserShellStageSpring]
@@ -102,7 +99,7 @@ struct SidebarListSelectorMotion {
 
     /// When the last of the springs settles, or nil at rest.
     var settlesAt: TimeInterval? {
-        ([x, y, width, height, cornerRadius, lead, collapse, exchange] + shares).compactMap(\.settlesAt).max()
+        ([x, y, width, height, cornerRadius, lead, collapse] + shares).compactMap(\.settlesAt).max()
     }
     /// Where the selection comes to rest.
     var resting: SidebarListSelectorPose { pose(at: .infinity) }
@@ -133,12 +130,6 @@ struct SidebarListSelectorMotion {
             collapse: min(1, max(0, collapse.value(at: time))))
     }
 
-    /// How much of the row carried now shows at `time`, from 0 to 1, against
-    /// the one carried before.
-    func exchanged(at time: TimeInterval) -> CGFloat {
-        min(1, max(0, exchange.value(at: time)))
-    }
-
     /// How much of the selection each surface is at `time`, from 0 to 1.
     func shares(at time: TimeInterval) -> [CGFloat] {
         shares.map { min(1, max(0, $0.value(at: time))) }
@@ -146,12 +137,15 @@ struct SidebarListSelectorMotion {
 
     // MARK: - Mutators
 
-    /// Sends the selection to `pose`, on the surface at `surface`, from where
-    /// it is at `time`, along `spring`.
-    mutating func move(
-        to pose: SidebarListSelectorPose, on surface: Int, at time: TimeInterval, along spring: Spring
-    ) {
+    /// Blends the surfaces without changing the path of the selection.
+    mutating func blend(to surface: Int, at time: TimeInterval, along spring: Spring) {
         for index in shares.indices { shares[index].move(to: index == surface ? 1 : 0, at: time, along: spring) }
+    }
+
+    /// Let go of a pin's color early enough for the ordinary highlight to
+    /// show while crossing the grid.
+    mutating func move(to pose: SidebarListSelectorPose, at time: TimeInterval, along spring: Spring) {
+        blend(to: 0, at: time, along: .smooth(duration: CrestMotion.paletteTransition))
         x.move(to: pose.frame.minX, at: time, along: spring)
         y.move(to: pose.frame.minY, at: time, along: spring)
         width.move(to: pose.frame.width, at: time, along: spring)
@@ -165,11 +159,5 @@ struct SidebarListSelectorMotion {
     /// the list under it scrolls.
     mutating func shift(by distance: CGFloat) {
         y.shift(by: distance)
-    }
-
-    /// Begins giving way from the row carried before to the one carried now.
-    mutating func exchange(at time: TimeInterval, along spring: Spring) {
-        exchange = BrowserShellStageSpring(0, settlesWithin: 0.005)
-        exchange.move(to: 1, at: time, along: spring)
     }
 }

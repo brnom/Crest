@@ -203,14 +203,18 @@ final class SidebarListView: NSView {
 
     // Updating and input
     private var isTracking = false
-    private var isUpdateScheduled = false
+    private var trackingGeneration = 0
     private var isResizeScheduled = false
     /// Whether the list is resizing its content, which moves the scroll back
     /// when the content ends above it: the layout places the rows then.
     private var isSizingDocument = false
     private var boundsObserver: NSObjectProtocol?
     private var pressMonitor: Any?
-    private var trackingArea: NSTrackingArea?
+    /// Follows the pointer over the whole list. A row's hosting view passes
+    /// its own enters and exits up to the list, so only this area's say the
+    /// pointer came to the list or left it.
+    private lazy var hoverArea = NSTrackingArea(
+        rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
 
     override var isFlipped: Bool { true }
 
@@ -308,6 +312,7 @@ final class SidebarListView: NSView {
         }
         reorder.list = self
         selection.list = self
+        addTrackingArea(hoverArea)
     }
 
     @available(*, unavailable)
@@ -398,20 +403,13 @@ final class SidebarListView: NSView {
         selection.follow(animated: false)
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
     override func mouseEntered(with event: NSEvent) {
+        guard event.trackingArea === hoverArea else { return }
         configuration?.tabListHover.isHovering = true
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard event.trackingArea === hoverArea else { return }
         configuration?.tabListHover.isHovering = false
     }
 
@@ -421,23 +419,19 @@ final class SidebarListView: NSView {
     /// anything they were made from changes.
     private func track(animated: Bool) {
         guard isTracking, let configuration else { return }
+        trackingGeneration += 1
+        let generation = trackingGeneration
         let snapshot = withObservationTracking {
             Self.read(configuration)
         } onChange: { [weak self] in
-            Task { @MainActor in self?.modelDidChange() }
+            // Observation fires once per read. Gather this turn's changes in
+            // one pass, before another click can reach a row that just closed.
+            DispatchQueue.main.async {
+                guard let self, self.trackingGeneration == generation else { return }
+                self.track(animated: true)
+            }
         }
         apply(snapshot, animated: animated)
-    }
-
-    private func modelDidChange() {
-        guard !isUpdateScheduled else { return }
-        isUpdateScheduled = true
-        // Gather what changed in this turn into one layout.
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            isUpdateScheduled = false
-            track(animated: true)
-        }
     }
 
     /// Reads everything the list draws from. Whatever it reads, it observes,

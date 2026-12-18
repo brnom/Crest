@@ -6,7 +6,8 @@ import SwiftUI
 /// wherever that row is, inside a folder or a split as well; moves to the
 /// next row the window shows; and gathers into the pill at the list's edge
 /// as its row leaves view, and spreads over the row again as it returns. It
-/// moves to a pinned tab's tile above the list the same way, and becomes it.
+/// moves the same way to a pinned tile above the list. Only the highlight
+/// travels between tabs. Each row and tile keeps its content in place.
 ///
 /// At rest on a row the row draws the selection itself, so it scrolls, opens
 /// and closes with the folder around it at no cost, as a tile does. The selector takes it
@@ -49,8 +50,8 @@ final class SidebarListSelection {
 
     // MARK: - Static Variables
 
-    /// How far through the selection's glide the row it takes gives its
-    /// content up to it: once the selection mostly covers the row.
+    /// How far through the glide a pin takes its tint or an offscreen row
+    /// gives its content to the pill.
     private static let approachShare = 0.6
     /// How many times at most the row looks whether the selection has come
     /// that far, which a busy main thread keeps from setting out.
@@ -114,6 +115,12 @@ final class SidebarListSelection {
         list?.configuration?.environment.accessibilityReduceMotion ?? false
     }
 
+    /// Whether the selection goes from one tab to the next along its spring,
+    /// rather than at once, as the person chose.
+    private var glidesBetweenTabs: Bool {
+        BrowserDeviceAppearanceStore.shared.animatesTabSelection
+    }
+
     private var pill: SidebarListSelectorPose.Pill {
         SidebarListSelectorPose.Pill(
             iconSize: TabFaviconMetrics.defaultSize * BrowserSidebarDensity.current.contentScale)
@@ -125,6 +132,7 @@ final class SidebarListSelection {
         self.stage = stage
         stage.rowDidDraw = { [weak self] tabID, look in self?.rowDidDraw(tabID, look) }
         stage.rowDidMove = { [weak self] id in self?.rowDidMove(id) }
+        stage.tileAccentDidChange = { [weak self] id in self?.tintPin(id) }
         stage.willEditRow = { [weak self] id in
             guard let self, let list, let lead, lead.id == id, let row = rowFrame(of: lead),
                 row.minY < list.scrollOrigin || row.maxY > list.scrollOrigin + list.bounds.height
@@ -150,7 +158,7 @@ final class SidebarListSelection {
             drawnEdge = nil
             return
         }
-        carry(lead, seat: seat, exchanges: false)
+        carry(lead, seat: seat)
         drawPress(at: seat.edge, turns: false, always: true)
     }
 
@@ -207,7 +215,9 @@ final class SidebarListSelection {
             configuration.context.space.shownTab($0) != nil
         }
         let place = next.flatMap { currentSeat(of: $0, at: list.scrollOrigin) }
-        guard let next, place != nil || next.isPin else { return leave(from: left, animates: animates) }
+        guard let next, place != nil || next.isPin else {
+            return leave(from: left, animates: animates && glidesBetweenTabs)
+        }
         // The lift takes the row, which draws its own selection, as does a
         // tile that makes room for a lift or has yet to be laid out.
         guard let target = place, list.drag.map({ next.isPin || next.isCarried(by: $0) }) != true else {
@@ -221,12 +231,17 @@ final class SidebarListSelection {
         scrolledTo = list.scrollOrigin
         if left?.id == next.id {
             if selector.isOut {
-                if left != next { carry(next, seat: target, exchanges: false) }
-                selector.fit(target.rowSize, lead: contentLead(of: next, width: target.rowSize.width))
+                // Pinned or unpinned on the way there.
+                if left?.isPin != next.isPin { selector.holdContent(crossesHeader: true) }
+                if left != next { carry(next, seat: target) }
+                if !next.isPin {
+                    selector.fit(
+                        target.rowSize, lead: contentLead(of: next, width: target.rowSize.width), at: target.pose)
+                }
             }
             stay(on: next, at: target, animates: animates)
         } else {
-            turn(from: left, to: next, at: target, animates: animates)
+            turn(from: left, to: next, at: target, animates: animates && glidesBetweenTabs)
         }
         // A row in a folder may yet lie elsewhere than estimated.
         if returns, !isClosedAway, target.pose.collapse > 0 || !next.isEntry { revealRow() }
@@ -239,14 +254,25 @@ final class SidebarListSelection {
             list.drag.map({ lead.isCarried(by: $0) }) != true
         else { return }
         let origin = list.scrollOrigin
-        // A tile stays where it is, and so does the way there.
+        // A tile stays where it is, and so does the way there, but for the
+        // row the selection came from.
         guard !lead.isPin else {
+            selector.scrollContent(by: scrolledTo - origin)
             scrolledTo = origin
             return
         }
         guard let target = currentSeat(of: lead, at: origin) else { return }
         let distance = origin - scrolledTo
         scrolledTo = origin
+        // Where the selection takes a tab at once, a row the list brings into
+        // view has it from the start, and brings it along.
+        if selector.isOut, !glidesBetweenTabs, list.isScrollingItself, target.pose.collapse == 0 {
+            endTransitions()
+            seat = target
+            stage.show(.selected, of: lead.id)
+            selector.withdraw()
+            return
+        }
         // A wheel's glide, or the list's own, still shows the rows behind
         // where they have scrolled.
         let trail = list.scrollTrail
@@ -286,7 +312,7 @@ final class SidebarListSelection {
             }
             // The row begins to leave view: the selection takes it along.
             let start = left?.pose ?? target.pose
-            carry(lead, seat: target, exchanges: false)
+            carry(lead, seat: target)
             drawPress(at: target.edge, turns: false)
             selector.place(at: start)
             send(to: target, from: start, animates: animates, follows: follows)
@@ -296,16 +322,18 @@ final class SidebarListSelection {
         guard let resting = selector.resting else { return }
         // A row the selection had reached, or is still on its way to, is the
         // selection's to carry again unless the approach has yet to take it.
-        if approach == nil, stage.askedLook(of: lead.id) != .carried {
+        let look = awaitedLook(of: lead, at: target)
+        if approach == nil, stage.askedLook(of: lead.id) != look {
             endHandOver()
-            stage.show(.carried, of: lead.id)
+            stage.show(look, of: lead.id)
             selector.reveal()
         }
+        if !lead.isPin { selector.seatContent(at: target.pose) }
         guard resting != target.pose else {
             if !selector.isMoving { landIfSpread() }
             return
         }
-        drawPress(at: target.edge, turns: resting.collapse > 0.5)
+        if !lead.isPin { drawPress(at: target.edge, turns: resting.collapse > 0.5) }
         send(to: target, from: resting, animates: animates, follows: follows && !selector.isMoving)
         if !selector.isMoving { landIfSpread() }
     }
@@ -338,7 +366,7 @@ final class SidebarListSelection {
                 return
             }
             stage.show(.carried, of: next.id)
-            carry(next, seat: target, exchanges: false)
+            carry(next, seat: target)
             drawPress(at: target.edge, turns: false)
             selector.place(at: target.pose)
             selector.reveal()
@@ -352,13 +380,15 @@ final class SidebarListSelection {
             // From the row that shows it, which gives it up as it draws.
             depart(from: left, at: start)
         } else {
-            carry(next, seat: target, exchanges: false)
+            carry(next, seat: target)
             selector.place(at: .beyondTop(of: list.bounds.size, pill))
             selector.reveal()
         }
         let wasGathered = (selector.resting?.collapse ?? 0) > 0.5
-        carry(next, seat: target, exchanges: true)
-        drawPress(at: target.edge, turns: wasGathered)
+        selector.holdContent(crossesHeader: left?.isPin == true || next.isPin)
+        carry(next, seat: target)
+        // The arrow the selection leaves for a tile points where it did.
+        if !next.isPin { drawPress(at: target.edge, turns: wasGathered) }
         selector.move(to: target.pose)
         // The row reads as any other until the selection mostly covers it, as
         // the selection's own clock tells: a main thread busy with the tab's
@@ -375,7 +405,11 @@ final class SidebarListSelection {
             }
             guard let self else { return }
             approach = nil
-            stage.show(.carried, of: next.id)
+            guard let seat else { return }
+            stage.show(awaitedLook(of: next, at: seat), of: next.id)
+            // The highlight now covers the pin. Start taking its color as the
+            // last few points of the movement settle.
+            if next.isPin { tintPin(next.id) }
         }
         if !selector.isMoving { landIfSpread() }
     }
@@ -405,13 +439,22 @@ final class SidebarListSelection {
         }
         drawPress(at: .top, turns: false)
         selector.takesPresses = false
+        selector.holdContent()
         selector.move(to: .beyondTop(of: list.bounds.size, pill))
+    }
+
+    /// What the tab of `lead` draws while the selection lies over it, or is
+    /// about to, at `seat`. A row the selection carries leaves its place
+    /// empty. A tile, and a row whose content stays in place, rest as they are
+    /// until the selection lands.
+    private func awaitedLook(of lead: SidebarListLead, at seat: Seat) -> BrowserSidebarRowLook {
+        lead.isPin || (selector.holdsContent && seat.pose.collapse == 0) ? .resting : .carried
     }
 
     /// Stands the selector on the row of `left`, which shows the selection at
     /// `start`, and shows it as the row gives the selection up.
     private func depart(from left: SidebarListLead, at start: Seat) {
-        carry(left, seat: start, exchanges: false)
+        carry(left, seat: start)
         selector.place(at: start.pose)
         take(.resting, by: left) { [weak self] in self?.selector.reveal() }
     }
@@ -441,7 +484,7 @@ final class SidebarListSelection {
         landing = nil
         let isMoving = isMoving(lead)
         if !isMoving, isDrawn(lead) { return land(at: lead) }
-        stage.show(.carried, of: lead.id)
+        stage.show(awaitedLook(of: lead, at: seat), of: lead.id)
         // A row its folder has yet to draw takes the selection once it says
         // where it lies.
         guard isMoving else { return }
@@ -463,8 +506,21 @@ final class SidebarListSelection {
         !lead.isPin && list?.isMoving(lead.entryID) == true
     }
 
+    /// While travelling, keep the ordinary highlight. Once the pin takes
+    /// over, its own appearance animates subsequent changes of color.
+    private func tintPin(_ id: UUID) {
+        guard selector.isOut, approach == nil, let lead, lead.isPin, lead.id == id,
+            !reducesMotion, let configuration = list?.configuration
+        else { return }
+        selector.tintPin(tileSurface(of: lead, configuration))
+    }
+
     /// Hands the selection to the row of `reached`, as that draws it.
     private func land(at reached: SidebarListLead) {
+        if reached.isPin {
+            tintPin(reached.id)
+            if selector.isMoving { return }
+        }
         take(.selected, by: reached) { [weak self] in self?.selector.withdraw() }
     }
 
@@ -530,15 +586,14 @@ final class SidebarListSelection {
             pill: pill)
     }
 
-    /// The surface of a selected tile in the colors the tile of `lead` last
-    /// drew with, or nil for a row, which lies on the list's own.
+    /// The surface of a selected tile in the accent the tile of `lead` last
+    /// drew with.
     private func tileSurface(
         of lead: SidebarListLead, _ configuration: SidebarListView.Configuration
-    ) -> SidebarListSelector.Surface? {
-        guard lead.isPin else { return nil }
+    ) -> SidebarListSelector.Surface {
         let (context, environment) = (configuration.context, configuration.environment)
         let accent =
-            stage.tileColors(of: lead.id)?.accent
+            stage.tileAccent(of: lead.id)
             ?? SidebarListSelectorStyle.accent(of: context, presentation: environment.sidebarSpacePresentation)
         return SidebarListSelector.Surface(
             ground: SidebarListHostedView(
@@ -546,19 +601,21 @@ final class SidebarListSelection {
             style: SidebarListSelectorStyle(context: context, environment: environment, tileAccent: accent))
     }
 
-    /// Has the selector carry the row of `lead`, as it is drawn at `seat`.
-    private func carry(_ lead: SidebarListLead, seat: Seat, exchanges: Bool) {
+    /// Has the selector carry the row of `lead`, as it is drawn at `seat`, or
+    /// lie on the surface of its tile.
+    private func carry(_ lead: SidebarListLead, seat: Seat) {
         guard let list, let configuration = list.configuration else { return }
-        selector.carry(
-            SidebarListSelector.Cargo(
-                tabID: lead.id,
-                picture: SidebarListHostedView(
-                    content: SidebarListSelectorRow(
-                        lead: lead, context: configuration.context, tileColors: stage.tileColors(of: lead.id)),
-                    environment: configuration.environment),
-                size: seat.rowSize, lead: contentLead(of: lead, width: seat.rowSize.width),
-                tile: tileSurface(of: lead, configuration)),
-            exchanges: exchanges)
+        if lead.isPin {
+            selector.stand(on: tileSurface(of: lead, configuration))
+        } else {
+            selector.carry(
+                SidebarListSelector.Cargo(
+                    tabID: lead.id,
+                    picture: SidebarListHostedView(
+                        content: SidebarListSelectorRow(lead: lead, context: configuration.context),
+                        environment: configuration.environment),
+                    size: seat.rowSize, lead: contentLead(of: lead, width: seat.rowSize.width), place: seat.pose))
+        }
         if isGroundStale { drawSelector() }
     }
 
@@ -615,7 +672,14 @@ final class SidebarListSelection {
             let tile = configuration.interaction.sidebarReorderState.registeredFrame(
                 of: lead.rowID, in: configuration.context.assignment, scrollRegionID: nil), !tile.isEmpty
         else { return nil }
-        let frame = tile.offsetBy(dx: -list.viewportFrame.minX, dy: -list.viewportFrame.minY)
+        // SwiftUI draws each edge of the tile, and places the list, on the
+        // pixel nearest it.
+        let scale = list.window?.backingScaleFactor ?? 1
+        let onPixel = { (length: CGFloat) in (length * scale).rounded() / scale }
+        let drawn = CGRect(
+            x: onPixel(tile.minX), y: onPixel(tile.minY), width: onPixel(tile.maxX) - onPixel(tile.minX),
+            height: onPixel(tile.maxY) - onPixel(tile.minY))
+        let frame = drawn.offsetBy(dx: -onPixel(list.viewportFrame.minX), dy: -onPixel(list.viewportFrame.minY))
         let pose = SidebarListSelectorPose(
             frame: frame,
             cornerRadius: min(BrowserSidebarMetrics.layerCornerRadius(), frame.width / 2, frame.height / 2),
